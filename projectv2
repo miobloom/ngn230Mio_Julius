@@ -1,0 +1,312 @@
+#!/usr/bin/env python3
+
+from qgis.core import QgsApplication
+import sys
+import platform
+
+from ecmwf.datastores import Client
+import logging
+logging.basicConfig(level="INFO")
+
+import zipfile as zp
+
+import xarray as xr
+import rioxarray
+# %%
+
+# define variables needed for qgis depending on operating system
+if platform.system() == "Linux":
+    # verified on fedora 43
+    qgis_processing = "/usr/share/qgis/python/plugins"
+    sys.path.append(qgis_processing)
+    qgis_home = "/usr"
+    output_folder = "<OUTPUT FOLDER HERE>"
+    input_folder = "<INPUT FOLDER HERE>"
+
+elif platform.system() == "Darwin":
+    # not verified
+    qgis_home = "/Applications/QGIS.app/Contents/MacOS"
+    output_folder == "<OUTPUT FOLDER HERE>"
+    input_folder = "<INPUT FOLDER HERE>"
+
+elif platform.system() == "Windows":
+    # verified on "school computer" & Windows 11 laptop
+    qgis_home = r'C:\OSGeo4W\apps\qgis'
+    sys.path.append(r'C:\OSGeo4W\apps\qgis\python\plugins')
+    sys.path.append(r'C:\Users\gusoderju\AppData\Roaming\QGIS\QGIS3\profiles\default\python\plugins')
+    output_folder == "<OUTPUT FOLDER HERE>"
+    input_folder == "<INPUT FOLDER HERE>"
+
+else:
+    # unsupported/untested operating system
+    qgis_home = "<ADD QGIS HOME FOLDER HERE>"
+    output_folder = "<ADD OUTPUT FOLDER HERE>"
+    input_folder = "<ADD INPUT FOLDER HERE>"
+
+
+# code required to make qgis work "from python" - valid for Linux (Fedora)
+# commented out lines are required for UMEP, which i don't think we will use, can remove if umep is not used.
+#qgis_home = "/usr"
+#qgis_processing_path = "/usr/share/qgis/python/plugins/"
+#umep_processing_path = "/home/julod3/.local/share/QGIS/QGIS3/profiles/default/python/plugins/"
+QgsApplication.setPrefixPath(qgis_home, True)
+app = QgsApplication([], False)
+app.initQgis()
+#sys.path.append(qgis_processing_path)
+#sys.path.append(umep_processing_path)
+import processing
+#from processing_umep.processing_umep_provider import ProcessingUMEPProvider
+#umep_provider = ProcessingUMEPProvider()
+#QgsApplication.processingRegistry().addProvider(umep_provider)
+from processing.core.Processing import Processing
+Processing.initialize()
+import warnings
+warnings.filterwarnings("ignore")
+# %%
+
+
+# Copernicus API takes bbox as a list in the format [N, W, S, E]
+bbox = [70, 4, 53, 24]
+
+work_dir = "/home/julius/Code/ngn230/v2/data/"
+output_dir = "/home/julius/Code/ngn230/v2/output/"
+
+years = ["2025", "2015", "2005", "1995"]
+
+# this list is populated during the API loop to be used as argument for unzipping later
+targets = []
+
+
+# iterate over our years, doing a request for each year
+# https://cds.climate.copernicus.eu/datasets/reanalysis-era5-land?tab=overview
+collection_id = "reanalysis-era5-land"
+for year in years:
+    request = {
+        "variable": [
+            "2m_temperature",
+            "forecast_albedo",
+            "surface_latent_heat_flux",
+            "surface_net_solar_radiation",
+            "surface_net_thermal_radiation",
+            "surface_sensible_heat_flux",
+            "surface_solar_radiation_downwards",
+            "surface_thermal_radiation_downwards",
+            "evaporation_from_the_top_of_canopy",
+            "evaporation_from_vegetation_transpiration",
+            "potential_evaporation",
+            "runoff",
+            "surface_runoff",
+            "total_evaporation",
+            "total_precipitation",
+            "leaf_area_index_high_vegetation",
+            "leaf_area_index_low_vegetation"
+            ],
+        "year": year,
+        "month": "06",
+        "day": ["10"],
+        "time": ["12:00"],
+        "data_format": "netcdf",
+        "download_format": "zip",
+        "area": bbox
+    }
+    
+    client = Client()
+    # for authentication, see "Configuration" here: https://ecmwf.github.io/ecmwf-datastores-client/README.html#installation 
+    client.check_authentication()
+    target = f"{work_dir}/climate_data_{year}.zip"
+    targets.append(target)
+    client.retrieve(collection_id, request, target)
+# %%
+
+# all files are named "data_0.nc", so you need to create folders to stop them overwriting themselves
+# not a problem since xarray open_mfdataset allows for globbing
+i = 0
+for file in targets:
+    with zp.ZipFile(file, 'r') as zipfile:
+     zipfile.extractall(f"{work_dir}folder{i}")
+     i += 1
+
+# %%
+
+# may need: combine="nested, concat_dim="time"
+ds = xr.open_mfdataset(f"{work_dir}/folder*/*.nc")
+
+# variables:
+# t2m - temperature @ 2 meters a.s.l.
+# fal - forecast albedo
+# slhf - surface upward latent heat flux
+# ssr - surface net downward shortwave flux
+# str - surface net upward longwave flux
+# sshf - surface upward sensible heat flux
+# ssrd - surface downwelling shortwave flux in air
+# strd - surface long-wave radiation downwards
+# evatc - evaporation from the top of canopy
+# evavt - evaporation from vegetation transpiration
+# pev - potential evaporation
+# ro - runoff
+# sro - surface runoff
+# e - evaporation
+# tp - total precipitation
+# lai_hv - leaf area index, high vegetation
+# lai_lv - leaf area index, low vegetation
+
+# times:
+# 0 - 1995
+# 1 - 2005
+# 2 - 2015
+# 3 - 2025
+
+fal_1995 = ds.isel(valid_time=0).fal
+fal_2005 = ds.isel(valid_time=1).fal
+fal_2015 = ds.isel(valid_time=2).fal
+fal_2025 = ds.isel(valid_time=3).fal
+
+slhf_1995 = ds.isel(valid_time=0).slhf
+slhf_2005 = ds.isel(valid_time=1).slhf
+slhf_2015 = ds.isel(valid_time=2).slhf
+slhf_2025 = ds.isel(valid_time=3).slhf
+
+ssr_1995 = ds.isel(valid_time=0).ssr
+ssr_2005 = ds.isel(valid_time=1).ssr
+ssr_2015 = ds.isel(valid_time=2).ssr
+ssr_2025 = ds.isel(valid_time=3).ssr
+
+str_1995 = ds.isel(valid_time=0).str
+str_2005 = ds.isel(valid_time=1).str
+str_2015 = ds.isel(valid_time=2).str
+str_2025 = ds.isel(valid_time=3).str
+
+sshf_1995 = ds.isel(valid_time=0).sshf
+sshf_2005 = ds.isel(valid_time=1).sshf
+sshf_2015 = ds.isel(valid_time=2).sshf
+sshf_2025 = ds.isel(valid_time=3).sshf
+
+ssrd_1995 = ds.isel(valid_time=0).ssrd
+ssrd_2005 = ds.isel(valid_time=1).ssrd
+ssrd_2015 = ds.isel(valid_time=2).ssrd
+ssrd_2025 = ds.isel(valid_time=3).ssrd 
+
+strd_1995 = ds.isel(valid_time=0).strd
+strd_2005 = ds.isel(valid_time=1).strd
+strd_2015 = ds.isel(valid_time=2).strd
+strd_2025 = ds.isel(valid_time=3).strd
+
+evavt_1995 = ds.isel(valid_time=0).evavt
+evavt_2005 = ds.isel(valid_time=1).evavt
+evavt_2015 = ds.isel(valid_time=2).evavt
+evavt_2025 = ds.isel(valid_time=3).evavt
+
+pev_1995 = ds.isel(valid_time=0).pev
+pev_2005 = ds.isel(valid_time=1).pev
+pev_2015 = ds.isel(valid_time=2).pev
+pev_2025 = ds.isel(valid_time=3).pev
+
+ro_1995 = ds.isel(valid_time=0).ro
+ro_2005 = ds.isel(valid_time=1).ro
+ro_2015 = ds.isel(valid_time=2).ro
+ro_2025 = ds.isel(valid_time=3).ro
+
+sro_1995 = ds.isel(valid_time=0).sro
+sro_2005 = ds.isel(valid_time=1).sro
+sro_2015 = ds.isel(valid_time=2).sro
+sro_2025 = ds.isel(valid_time=3).sro
+
+e_1995 = ds.isel(valid_time=0).e
+e_2005 = ds.isel(valid_time=1).e
+e_2015 = ds.isel(valid_time=2).e
+e_2025 = ds.isel(valid_time=3).e
+
+tp_1995 = ds.isel(valid_time=0).tp
+tp_2005 = ds.isel(valid_time=1).tp
+tp_2015 = ds.isel(valid_time=2).tp
+tp_2025 = ds.isel(valid_time=3).tp
+
+lai_hv_1995 = ds.isel(valid_time=0).lai_hv
+lai_hv_2005 = ds.isel(valid_time=1).lai_hv
+lai_hv_2015 = ds.isel(valid_time=2).lai_hv
+lai_hv_2025 = ds.isel(valid_time=3).lai_hv
+
+lai_lv_1995 = ds.isel(valid_time=0).lai_lv
+lai_lv_2005 = ds.isel(valid_time=1).lai_lv
+lai_lv_2015 = ds.isel(valid_time=2).lai_lv
+lai_lv_2025 = ds.isel(valid_time=3).lai_lv
+
+cvars = ["fal",
+        "slhf",
+        "ssr",
+        "str",
+        "sshf",
+        "ssrd",
+        "strd",
+        "evavt",
+        "pev",
+        "ro",
+        "sro",
+        "e",
+        "tp",
+        "lai_hv",
+        "lai_lv",
+    ]
+
+# create a list of each of our variables
+varyear = [f"{v}_{y}" for v in cvars for y in years]
+# %%
+
+for dataset in varyear:
+    layer = eval(dataset)
+    layer.rio.write_crs("epsg:4326", inplace=True)
+    layer.rio.to_raster(f"{output_dir}{dataset}.tif")
+# %%
+
+# function definition for the gdal:rastercalculator processing tool
+def gdal_raster_calculator(
+        BAND_A=None, 
+        BAND_B=None, 
+        BAND_C=None, 
+        BAND_D=None,
+        BAND_E=None,
+        BAND_F=None,
+        EXTENT_OPT=0,
+        EXTRA="",
+        FORMULA="",
+        INPUT_A=None,
+        INPUT_B=None,
+        INPUT_C=None,
+        INPUT_D=None,
+        INPUT_E=None,
+        INPUT_F=None,
+        NO_DATA=None,
+        OPTIONS=None,
+        OUTPUT=None,
+        PROJWIN=None,
+        RTYPE=5
+    ):
+
+    # our parameters in the form of a dict
+    parameters = {'BAND_A' : BAND_A,
+                  'BAND_B' : BAND_B,
+                  'BAND_C' : BAND_C,
+                  'BAND_D' : BAND_D,
+                  'BAND_E' : BAND_E,
+                  'BAND_F' : BAND_F,
+                  'EXTENT_OPT' : EXTENT_OPT,
+                  'EXTRA' : EXTRA,
+                  'FORMULA' : FORMULA,
+                  'INPUT_A' : INPUT_A,
+                  'INPUT_B' : INPUT_B,
+                  'INPUT_C' : INPUT_C,
+                  'INPUT_D' : INPUT_D,
+                  'INPUT_E' : INPUT_E,
+                  'INPUT_F' : INPUT_F,
+                  'NO_DATA': NO_DATA,
+                  'OPTIONS' : OPTIONS,
+                  'OUTPUT' : OUTPUT,
+                  'PROJWIN' : PROJWIN,
+                  'RTYPE' : RTYPE
+                  }
+    
+    # run the gdal:rastercalculator with our parameters
+    processing.run("gdal:rastercalculator", parameters)
+    # return the variable OUTPUT (our output filename)
+    return OUTPUT
+
